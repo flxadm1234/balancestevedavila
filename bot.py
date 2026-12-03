@@ -28,7 +28,17 @@ from dotenv import load_dotenv
 from aiogram.client.default import DefaultBotProperties
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command
-from aiogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
+from aiogram.types import (
+    Message,
+    InlineKeyboardMarkup,
+    InlineKeyboardButton,
+    CallbackQuery,
+    ReplyKeyboardMarkup,
+    KeyboardButton,
+    ReplyKeyboardRemove,
+    BotCommand,
+    MenuButtonCommands,
+)
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.fsm.storage.memory import MemoryStorage
@@ -220,6 +230,18 @@ def kb_invoice_menu():
         [InlineKeyboardButton(text="📄 Facturas SUNAT", callback_data="sunat_list:aceptado:1")],
         [InlineKeyboardButton(text="⬅️ Volver", callback_data="draft_view")],
     ])
+
+def rb_main_menu():
+    return ReplyKeyboardMarkup(
+        keyboard=[
+            [KeyboardButton(text="👀 Ver borrador"), KeyboardButton(text="📚 Registros")],
+            [KeyboardButton(text="🏢 Empresa"), KeyboardButton(text="🧾 Emitir SUNAT")],
+            [KeyboardButton(text="📄 Facturas SUNAT"), KeyboardButton(text="❌ Ocultar menú")],
+        ],
+        resize_keyboard=True,
+        one_time_keyboard=False,
+        input_field_placeholder="Elige una opción…",
+    )
 
 
 def kb_sunat_invoices(page: int, total_pages: int, status: str, rows_buttons):
@@ -456,6 +478,17 @@ async def main():
         token=os.environ["TELEGRAM_BOT_TOKEN"],
         default=DefaultBotProperties(parse_mode="Markdown"),
     )
+    try:
+        await bot.set_my_commands([
+            BotCommand(command="start", description="Iniciar"),
+            BotCommand(command="menu", description="Mostrar menú"),
+            BotCommand(command="ver", description="Ver borrador"),
+            BotCommand(command="registros", description="Ver registros"),
+            BotCommand(command="facturas_sunat", description="Listar facturas SUNAT"),
+        ])
+        await bot.set_chat_menu_button(menu_button=MenuButtonCommands())
+    except Exception:
+        log.exception("set_my_commands failed")
 
     db = await create_pool(os.environ["DATABASE_URL"])
 
@@ -486,9 +519,36 @@ async def main():
             "📌 Ejemplo:\n"
             "_pan 2.50, gaseosa 5, pasajes 3_\n\n"
             f"⚙️ Modo: *{mode.upper()}*\n"
-            "🏢 Tip: define tu empresa con el botón *Empresa*.",
+            "🏢 Tip: define tu empresa con el botón *Empresa*.\n"
+            "📌 Escribe /menu para ver el menú rápido.",
             reply_markup=kb_start_main()
         )
+
+    @dispatcher.message(Command("menu"))
+    async def cmd_menu(message: Message):
+        await message.answer("📌 *Menú rápido:*", reply_markup=rb_main_menu())
+
+    @dispatcher.message(F.text == "❌ Ocultar menú")
+    async def msg_hide_menu(message: Message):
+        await message.answer("Menú ocultado.", reply_markup=ReplyKeyboardRemove())
+
+    @dispatcher.message(F.text == "🏢 Empresa")
+    async def msg_company_menu(message: Message):
+        await message.answer("🏢 Elige tu empresa activa:", reply_markup=await kb_company_select(db, "active_company"))
+
+    @dispatcher.message(F.text == "📚 Registros")
+    async def msg_registros_menu(message: Message):
+        await send_confirmed_page(message, db=db, telegram_user=message.from_user, page=1)
+
+    @dispatcher.message(F.text == "👀 Ver borrador")
+    async def msg_ver_borrador_menu(message: Message):
+        user_id = await upsert_user(db, message.from_user.id, message.from_user.first_name, message.from_user.username)
+        mode = await get_user_mode(db, message.from_user.id)
+        await _send_draft(message, db, user_id, "📌 *Borrador actual:*", mode)
+
+    @dispatcher.message(F.text == "📄 Facturas SUNAT")
+    async def msg_facturas_sunat_menu(message: Message):
+        await send_sunat_invoices(message, telegram_user=message.from_user, status="aceptado", page=1)
 
 
     @dispatcher.message(Command("exportar_registros"))
@@ -957,46 +1017,47 @@ async def main():
         await state.update_data(invoice=inv)
         await _emit_sunat_factura(message, inv, state)
 
-    @dispatcher.callback_query(F.data == "invoice_emit_start")
-    async def cb_invoice_emit_start(call: CallbackQuery, state: FSMContext):
-        try:
-            user_id = await upsert_user(db, call.from_user.id, call.from_user.first_name, call.from_user.username)
-            company_id = await get_user_active_company_id(db, user_id)
+    async def start_invoice_emit_flow(target: Message, telegram_user, state: FSMContext) -> None:
+        user_id = await upsert_user(db, telegram_user.id, telegram_user.first_name, telegram_user.username)
+        company_id = await get_user_active_company_id(db, user_id)
 
-            if company_id is None:
-                batch_id = await get_or_create_draft_batch(db, user_id)
-                info = await get_draft_batch_info(db, batch_id)
-                if info and info.get("company_id"):
-                    company_id = int(info["company_id"])
-                    await set_user_active_company_id(db, user_id, company_id)
-                else:
-                    await call.message.answer(
-                        "🏢 Primero selecciona tu empresa activa:",
-                        reply_markup=await kb_company_select(db, "active_company"),
-                    )
-                    return
-
-            if company_id != sunat_company_id:
-                await call.message.answer("Esta empresa aún no tiene integración SUNAT configurada.")
-                return
-
-            if sunat is None:
-                await call.message.answer(
-                    "Falta configurar `SUNAT_API_BASE_URL` / `SUNAT_API_KEY` / `SUNAT_API_SECRET` en el servidor."
+        if company_id is None:
+            batch_id = await get_or_create_draft_batch(db, user_id)
+            info = await get_draft_batch_info(db, batch_id)
+            if info and info.get("company_id"):
+                company_id = int(info["company_id"])
+                await set_user_active_company_id(db, user_id, company_id)
+            else:
+                await target.answer(
+                    "🏢 Primero selecciona tu empresa activa:",
+                    reply_markup=await kb_company_select(db, "active_company"),
                 )
                 return
 
-            await state.set_state(InvoiceEmitFlow.waiting_info)
-            await state.update_data(invoice={})
-            await call.message.answer(
-                "🧾 *Emitir SUNAT*\n"
-                "Envíame en un solo mensaje (si puedes):\n"
-                "• Servicio\n"
-                "• RUC del cliente\n"
-                "• Monto total\n\n"
-                "Ej:\n"
-                "`Servicio: asesoría legal | RUC: 10727016444 | Monto: 4000`"
-            )
+        if company_id != sunat_company_id:
+            await target.answer("Esta empresa aún no tiene integración SUNAT configurada.")
+            return
+
+        if sunat is None:
+            await target.answer("Falta configurar `SUNAT_API_BASE_URL` / `SUNAT_API_KEY` / `SUNAT_API_SECRET` en el servidor.")
+            return
+
+        await state.set_state(InvoiceEmitFlow.waiting_info)
+        await state.update_data(invoice={})
+        await target.answer(
+            "🧾 *Emitir SUNAT*\n"
+            "Envíame en un solo mensaje (si puedes):\n"
+            "• Servicio\n"
+            "• RUC del cliente\n"
+            "• Monto total\n\n"
+            "Ej:\n"
+            "`Servicio: asesoría legal | RUC: 10727016444 | Monto: 4000`"
+        )
+
+    @dispatcher.callback_query(F.data == "invoice_emit_start")
+    async def cb_invoice_emit_start(call: CallbackQuery, state: FSMContext):
+        try:
+            await start_invoice_emit_flow(call.message, call.from_user, state)
         except Exception:
             log.exception("invoice_emit_start failed")
             try:
@@ -1008,6 +1069,14 @@ async def main():
                 await call.answer()
             except Exception:
                 pass
+
+    @dispatcher.message(F.text == "🧾 Emitir SUNAT")
+    async def msg_emitir_sunat_menu(message: Message, state: FSMContext):
+        try:
+            await start_invoice_emit_flow(message, message.from_user, state)
+        except Exception:
+            log.exception("msg_emitir_sunat_menu failed")
+            await message.answer("Ocurrió un error al iniciar la emisión SUNAT.")
 
     @dispatcher.message(InvoiceEmitFlow.waiting_info)
     async def on_invoice_waiting_info(message: Message, state: FSMContext):
