@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Manual · API de consulta de RUC (SUNAT)</title>
+<style>
+  :root{
+    --bg:#0b0d10; --panel:#12151a; --panel-2:#171b22; --line:#242a33;
+    --txt:#e8ecf1; --dim:#9aa5b1; --accent:#4da3ff; --ok:#37d399; --warn:#ffb454; --err:#ff6b6b;
+    --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
+    --sans:system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--txt);font:15px/1.65 var(--sans);-webkit-font-smoothing:antialiased}
+  .wrap{max-width:960px;margin:0 auto;padding:48px 24px 80px}
+  header{border-bottom:1px solid var(--line);padding-bottom:28px;margin-bottom:36px}
+  .kicker{font:600 12px/1 var(--sans);letter-spacing:.14em;text-transform:uppercase;color:var(--accent)}
+  h1{font-size:30px;line-height:1.2;margin:14px 0 10px;letter-spacing:-.02em}
+  .sub{color:var(--dim);max-width:70ch}
+  h2{font-size:19px;margin:44px 0 14px;letter-spacing:-.01em;padding-bottom:8px;border-bottom:1px solid var(--line)}
+  h3{font-size:15px;margin:24px 0 8px;color:var(--txt)}
+  p{margin:10px 0}
+  code{font-family:var(--mono);font-size:13px;background:var(--panel-2);border:1px solid var(--line);border-radius:5px;padding:1px 6px}
+  pre{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px 18px;overflow:auto;margin:12px 0}
+  pre code{background:none;border:0;padding:0;font-size:12.5px;line-height:1.6;color:#d7e0ea}
+  table{width:100%;border-collapse:collapse;margin:14px 0;font-size:13.5px}
+  th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{color:var(--dim);font:600 12px/1 var(--sans);letter-spacing:.06em;text-transform:uppercase}
+  tbody tr:hover{background:var(--panel)}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;margin:16px 0}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px 18px}
+  .card h4{margin:0 0 6px;font-size:13px;color:var(--dim);font-weight:600;letter-spacing:.04em;text-transform:uppercase}
+  .card .big{font:600 20px/1.3 var(--sans)}
+  .key{display:flex;gap:10px;align-items:center;flex-wrap:wrap;background:var(--panel);border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:10px;padding:14px 16px;margin:14px 0}
+  .key code{font-size:12.5px;word-break:break-all}
+  .tag{display:inline-block;font:600 11px/1 var(--sans);padding:5px 9px;border-radius:999px;border:1px solid var(--line);color:var(--dim)}
+  .tag.get{color:#8fd3ff;border-color:#1d4b74;background:#0e2130}
+  .tag.post{color:#ffd39b;border-color:#6b4a17;background:#241a0b}
+  .note{border-left:3px solid var(--warn);background:#1a1509;border-radius:8px;padding:12px 16px;margin:14px 0;color:#f0e2c8;font-size:14px}
+  .ok{border-left-color:var(--ok);background:#0d1a15;color:#c9f0e2}
+  .err{border-left-color:var(--err);background:#1d0f10;color:#f6cfcf}
+  .states span{display:inline-block;font-family:var(--mono);font-size:12px;padding:3px 8px;border-radius:6px;background:var(--panel-2);border:1px solid var(--line);margin:2px 4px 2px 0}
+  ol.steps{padding-left:20px}
+  ol.steps li{margin:8px 0}
+  footer{margin-top:56px;padding-top:20px;border-top:1px solid var(--line);color:var(--dim);font-size:12.5px}
+  @media print{
+    :root{--bg:#fff;--panel:#f7f8fa;--panel-2:#f1f3f6;--line:#d8dde4;--txt:#11161c;--dim:#59636f;--accent:#1668c4}
+    pre code{color:#11161c}
+    .note{background:#fff7e6;color:#5a4109}
+    .ok{background:#effaf5;color:#0d5a3d}
+    .err{background:#fdeeee;color:#7d1d1d}
+    header{border-color:#d8dde4}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <div class="kicker">Oficina Virtual · Fuentes oficiales</div>
+  <h1>API de consulta de RUC — SUNAT</h1>
+  <p class="sub">Consulta el Padrón Reducido del RUC publicado por SUNAT desde una copia local sincronizada a diario. Permite obtener razón social, estado, condición de domicilio, ubigeo y domicilio fiscal por número de RUC o por nombre.</p>
+</header>
+
+<section>
+  <h2>Datos generales</h2>
+  <div class="grid">
+    <div class="card"><h4>URL base</h4><div class="big">https://oficina.stevedavila.com</div></div>
+    <div class="card"><h4>Registros cargados</h4><div class="big">18 562 892</div></div>
+    <div class="card"><h4>Padrón vigente</h4><div class="big">03/12/2026</div></div>
+    <div class="card"><h4>Actualización</h4><div class="big">diaria · ~06:40</div></div>
+  </div>
+  <p>Fuente: <strong>SUNAT — Padrón Reducido del RUC</strong> (descarga oficial). La Raspberry Pi descarga el archivo, calcula los cambios y los envía al servidor. Solo se envían diferencias, no el archivo completo.</p>
+</section>
+
+<section>
+  <h2>Autenticación</h2>
+  <p>Todas las peticiones deben incluir la cabecera <code>x-api-key</code>. Sin ella la respuesta es <code>401</code>.</p>
+  <div class="key">
+    <span class="tag">x-api-key</span>
+    <code>TU_CLAVE</code>
+  </div>
+  <div class="note">Esta clave es personal. No la publiques en repositorios ni la compartas por canales abiertos. Si necesitas cambiarla, se edita la variable <code>API_KEY</code> del archivo <code>/home/felix/oficina-virtual-prod/.env</code> en el servidor y se recrea el contenedor <code>api</code>.</div>
+</section>
+
+<section>
+  <h2>Endpoints</h2>
+  <table>
+    <thead><tr><th style="width:70px">Método</th><th>Ruta</th><th>Uso</th></tr></thead>
+    <tbody>
+      <tr>
+        <td><span class="tag get">GET</span></td>
+        <td><code>/api/ruc/&lt;ruc&gt;</code></td>
+        <td>Consulta exacta por RUC de 11 dígitos.</td>
+      </tr>
+      <tr>
+        <td><span class="tag get">GET</span></td>
+        <td><code>/api/ruc?q=&lt;texto&gt;</code></td>
+        <td>Si <code>q</code> son 11 dígitos, busca por RUC exacto; si es texto (mínimo 3 letras), busca por razón social y devuelve hasta 15 coincidencias ordenadas por similitud.</td>
+      </tr>
+    </tbody>
+  </table>
+</section>
+
+<section>
+  <h2>Ejemplos</h2>
+
+  <h3>Consulta por RUC (curl)</h3>
+<pre><code>curl -H "x-api-key: TU_CLAVE" \
+  https://oficina.stevedavila.com/api/ruc/20100070970</code></pre>
+
+  <h3>Búsqueda por nombre (curl)</h3>
+<pre><code>curl -H "x-api-key: TU_CLAVE" \
+  "https://oficina.stevedavila.com/api/ruc?q=RIOMAR"</code></pre>
+
+  <h3>JavaScript (fetch)</h3>
+<pre><code>const r = await fetch(
+  'https://oficina.stevedavila.com/api/ruc/20100070970',
+  { headers: { 'x-api-key': 'TU_CLAVE' } }
+);
+const data = await r.json();
+console.log(data.contribuyente);</code></pre>
+
+  <h3>Python (requests)</h3>
+<pre><code>import requests
+
+r = requests.get(
+    "https://oficina.stevedavila.com/api/ruc/20100070970",
+    headers={"x-api-key": "TU_CLAVE"},
+    timeout=15,
+)
+data = r.json()
+print(data.get("contribuyente"))</code></pre>
+</section>
+
+<section>
+  <h2>Respuestas</h2>
+
+  <h3>RUC encontrado — <code>200</code></h3>
+<pre><code>{
+  "ok": true,
+  "fuente": "SUNAT — Padrón Reducido del RUC (descarga oficial)",
+  "fecha_padron": "03/12/2026",
+  "sincronizado": "2026-12-03T11:50:18.046Z",
+  "registros_cargados": 18562892,
+  "encontrado": true,
+  "contribuyente": {
+    "ruc": "20100070970",
+    "razon_social": "SUPERMERCADOS PERUANOS SOCIEDAD ANONIMA 'O ' S.P.S.A.",
+    "estado": "ACTIVO",
+    "condicion": "HABIDO",
+    "ubigeo": "150130",
+    "direccion": "CAL. MORELLI NRO. 181 INT. P-2",
+    "actualizado": "2026-12-02T00:00:00.000Z"
+  }
+}</code></pre>
+
+  <h3>RUC no encontrado — <code>200</code></h3>
+<pre><code>{
+  "ok": true,
+  "encontrado": false,
+  "mensaje": "El RUC 99999999999 no figura en el padrón cargado."
+}</code></pre>
+
+  <h3>Búsqueda por nombre — <code>200</code></h3>
+<pre><code>{
+  "ok": true,
+  "coincidencias": 15,
+  "resultados": [
+    { "ruc": "20487471756", "razon_social": "RIOMAR S.A.C.", "estado": "ACTIVO",
+      "condicion": "HABIDO", "ubigeo": "010201",
+      "direccion": "JR. 29 DE AGOSTO. NRO. 291 OTR. OTROS" }
+  ]
+}</code></pre>
+
+  <h3>Campos de <code>contribuyente</code></h3>
+  <table>
+    <thead><tr><th style="width:150px">Campo</th><th>Descripción</th></tr></thead>
+    <tbody>
+      <tr><td><code>ruc</code></td><td>RUC de 11 dígitos (texto).</td></tr>
+      <tr><td><code>razon_social</code></td><td>Nombre o razón social según SUNAT.</td></tr>
+      <tr><td><code>estado</code></td><td>Estado del contribuyente.</td></tr>
+      <tr><td><code>condicion</code></td><td>Condición de domicilio.</td></tr>
+      <tr><td><code>ubigeo</code></td><td>Código INEI de 6 dígitos. Puede venir vacío.</td></tr>
+      <tr><td><code>direccion</code></td><td>Domicilio fiscal. Puede venir vacío.</td></tr>
+      <tr><td><code>actualizado</code></td><td>Fecha de última actualización del registro.</td></tr>
+    </tbody>
+  </table>
+
+  <h3>Valores frecuentes</h3>
+  <p class="states">
+    <span>ACTIVO</span><span>BAJA DE OFICIO</span><span>BAJA DEFINITIVA</span><span>SUSPENSIÓN TEMPORAL</span>
+    <span>HABIDO</span><span>NO HABIDO</span><span>NO HALLADO</span><span>PENDIENTE</span>
+  </p>
+</section>
+
+<section>
+  <h2>Códigos de respuesta</h2>
+  <table>
+    <thead><tr><th style="width:90px">Código</th><th>Significado</th><th>Acción</th></tr></thead>
+    <tbody>
+      <tr><td><span class="tag">200</span></td><td>Consulta correcta.</td><td>Leer <code>encontrado</code> o <code>resultados</code>.</td></tr>
+      <tr><td><span class="tag">400</span></td><td>Parámetro inválido (RUC sin 11 dígitos o <code>q</code> vacío).</td><td>Corregir el parámetro.</td></tr>
+      <tr><td><span class="tag">401</span></td><td>Clave ausente o incorrecta.</td><td>Revisar la cabecera <code>x-api-key</code>.</td></tr>
+      <tr><td><span class="tag">429</span></td><td>Demasiadas consultas.</td><td>Esperar un minuto (límite: 60 por minuto por IP).</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section>
+  <h2>Buenas prácticas</h2>
+  <ol class="steps">
+    <li>Prefiere la ruta <code>/api/ruc/&lt;ruc&gt;</code> cuando conozcas el RUC: es la más rápida.</li>
+    <li>Para volumen alto, distribuye las consultas en el tiempo; el límite es de 60 por minuto por IP.</li>
+    <li>No asumas que <code>ubigeo</code> o <code>direccion</code> siempre tendrán valor: SUNAT los publica incompletos en muchos registros.</li>
+    <li>Lo más reciente puede no aparecer: la copia se refresca una vez al día.</li>
+    <li>Guarda <code>fecha_padron</code> junto al resultado para dejar constancia de la versión consultada.</li>
+  </ol>
+  <div class="note ok">Los datos provienen de una publicación oficial de SUNAT: son información pública y pueden citarse citando la fuente y la fecha del padrón.</div>
+  <div class="note err">Aviso de mantenimiento: el servicio se reconstruye con cada actualización del sistema. Si la API dejara de responder <code>200</code>, verificar que las rutas <code>/api/ruc</code> sigan cableadas en el servidor.</div>
+</section>
+
+<footer>
+  Oficina Virtual · API de consulta de RUC (SUNAT) · Documento interno · Generado el 03/12/2026.
+</footer>
+
+</div>
+</body>
+</html>

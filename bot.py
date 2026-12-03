@@ -770,7 +770,20 @@ async def main():
     @dispatcher.message(ConfirmFlow.waiting_company_ruc)
     async def on_confirm_company_ruc(message: Message, state: FSMContext):
         raw = (message.text or "").strip()
-        val = None if raw in ("", "-") else raw
+        if raw in ("", "-"):
+            val = None
+        else:
+            val = _digits_only(raw)
+            if len(val) != 11:
+                await message.answer("🪪 RUC inválido. Debe tener 11 dígitos (solo números) o `-` para omitir:")
+                return
+            if ruc_lookup is not None:
+                await message.answer("🔎 Consultando SUNAT por RUC…")
+                info = await ruc_lookup.lookup(val)
+                if info:
+                    name = RucLookupClient.extract_name(info)
+                    if name:
+                        await message.answer(f"✅ Razón social encontrada: {name}", parse_mode=None)
 
         user_id = await upsert_user(db, message.from_user.id, message.from_user.first_name, message.from_user.username)
         batch_id = await get_or_create_draft_batch(db, user_id)
@@ -999,9 +1012,25 @@ async def main():
             await message.answer("🪪 Escribe el *RUC del cliente* (11 dígitos) (obligatorio):")
             return
         if client_name == "":
-            await state.set_state(InvoiceEmitFlow.waiting_client_name)
-            await message.answer("🏷️ Escribe la *Razón social* del cliente (obligatorio):")
-            return
+            if (
+                ruc_lookup is not None
+                and len(ruc) == 11
+                and not bool(inv.get("_client_name_lookup_attempted"))
+            ):
+                inv["_client_name_lookup_attempted"] = True
+                await state.update_data(invoice=inv)
+                await message.answer("🔎 Consultando SUNAT por RUC…")
+                info = await ruc_lookup.lookup(ruc)
+                if info:
+                    name = RucLookupClient.extract_name(info)
+                    if name:
+                        inv["client_name"] = name
+                        await state.update_data(invoice=inv)
+                        client_name = name
+            if client_name == "":
+                await state.set_state(InvoiceEmitFlow.waiting_client_name)
+                await message.answer("🏷️ Escribe la *Razón social* del cliente (obligatorio):")
+                return
         try:
             amount_val = float(amount) if amount is not None else None
         except Exception:
@@ -1141,6 +1170,7 @@ async def main():
         inv["client_ruc"] = txt
         if len(txt) == 11 and (inv.get("client_name") is None or str(inv.get("client_name") or "").strip() == ""):
             if ruc_lookup is not None:
+                inv["_client_name_lookup_attempted"] = True
                 await message.answer("🔎 Consultando SUNAT por RUC…")
                 info = await ruc_lookup.lookup(txt)
                 if info:
@@ -1417,7 +1447,20 @@ async def main():
     @dispatcher.message(DraftMetaFlow.waiting_company_ruc)
     async def on_draft_set_ruc(message: Message, state: FSMContext):
         raw = (message.text or "").strip()
-        val = None if raw in ("", "-") else raw
+        if raw in ("", "-"):
+            val = None
+        else:
+            val = _digits_only(raw)
+            if len(val) != 11:
+                await message.answer("🪪 RUC inválido. Debe tener 11 dígitos (solo números) o `-` para borrar:")
+                return
+            if ruc_lookup is not None:
+                await message.answer("🔎 Consultando SUNAT por RUC…")
+                info = await ruc_lookup.lookup(val)
+                if info:
+                    name = RucLookupClient.extract_name(info)
+                    if name:
+                        await message.answer(f"✅ Razón social encontrada: {name}", parse_mode=None)
 
         user_id = await upsert_user(db, message.from_user.id, message.from_user.first_name, message.from_user.username)
         batch_id = await get_or_create_draft_batch(db, user_id)
