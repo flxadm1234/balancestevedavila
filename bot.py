@@ -1255,9 +1255,12 @@ async def main():
                     if not isinstance(r, dict):
                         continue
                     numero, serie, correl = _sunat_extract_num(r)
-                    cliente = (r.get("cliente_razon_social") or r.get("cliente") or r.get("razon_social") or "").strip()
+                    cval = (r.get("cliente_razon_social") or r.get("cliente") or r.get("razon_social") or "")
+                    if isinstance(cval, dict):
+                        cval = cval.get("razon_social") or cval.get("razonSocial") or cval.get("nombre") or cval.get("name") or ""
+                    cliente = str(cval or "").strip()
                     mto = r.get("mto_imp_venta") or r.get("mto_total") or r.get("importe_total") or ""
-                    st = (r.get("sunat_status") or "").strip()
+                    st = str(r.get("sunat_status") or "").strip()
                     desc = f"{idx}. {numero}"
                     if cliente:
                         desc += f" — {cliente}"
