@@ -6,6 +6,7 @@ import os
 
 import math
 import asyncio
+from typing import Optional
 from tempfile import NamedTemporaryFile
 from aiogram.types import FSInputFile
 from openpyxl import Workbook
@@ -79,6 +80,10 @@ class InvoiceEmitFlow(StatesGroup):
     waiting_client_ruc = State()
     waiting_client_name = State()
     waiting_amount = State()
+
+
+class SunatVoidFlow(StatesGroup):
+    waiting_motivo = State()
 
 
 def parse_dt_range(args: str):
@@ -196,10 +201,11 @@ def kb_actions(kind: str = "expense"):
         ],
         [
             InlineKeyboardButton(text="🏢 Empresa", callback_data="company_menu"),
-            InlineKeyboardButton(text="� RUC", callback_data="draft_set_ruc"),
-            InlineKeyboardButton(text="� Emitir SUNAT", callback_data="invoice_emit_start"),
+            InlineKeyboardButton(text="🪪 RUC", callback_data="draft_set_ruc"),
+            InlineKeyboardButton(text="🧾 Emitir SUNAT", callback_data="invoice_emit_start"),
         ],
         [
+            InlineKeyboardButton(text="📄 Facturas SUNAT", callback_data="sunat_list:aceptado:1"),
             InlineKeyboardButton(text="🧾 N° Comprobante", callback_data="draft_set_invoice"),
             InlineKeyboardButton(text="❌ Cancelar", callback_data="draft_cancel"),
             InlineKeyboardButton(text="⚙️ Modo", callback_data="mode_menu"),
@@ -211,8 +217,28 @@ def kb_invoice_menu():
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="🧾 Emitir SUNAT", callback_data="invoice_emit_start")],
         [InlineKeyboardButton(text="🧾 N° Comprobante", callback_data="draft_set_invoice")],
+        [InlineKeyboardButton(text="📄 Facturas SUNAT", callback_data="sunat_list:aceptado:1")],
         [InlineKeyboardButton(text="⬅️ Volver", callback_data="draft_view")],
     ])
+
+
+def kb_sunat_invoices(page: int, total_pages: int, status: str, rows_buttons):
+    nav = []
+    if page > 1:
+        nav.append(InlineKeyboardButton(text="⬅️ Anterior", callback_data=f"sunat_list:{status}:{page-1}"))
+    if page < total_pages:
+        nav.append(InlineKeyboardButton(text="Siguiente ➡️", callback_data=f"sunat_list:{status}:{page+1}"))
+
+    keyboard = []
+    keyboard.extend(rows_buttons)
+    if nav:
+        keyboard.append(nav)
+    keyboard.append([
+        InlineKeyboardButton(text="✅ Aceptadas", callback_data="sunat_list:aceptado:1"),
+        InlineKeyboardButton(text="📋 Todas", callback_data="sunat_list:all:1"),
+    ])
+    keyboard.append([InlineKeyboardButton(text="⬅️ Volver", callback_data="draft_view")])
+    return InlineKeyboardMarkup(inline_keyboard=keyboard)
 
 
 def kb_start_main():
@@ -1053,6 +1079,167 @@ async def main():
         inv["amount"] = amt
         await state.update_data(invoice=inv)
         await _invoice_next(message, state)
+
+    def _sunat_extract_num(row: dict):
+        numero = (row.get("numero_completo") or "").strip()
+        serie = (row.get("serie") or "").strip()
+        correl = row.get("correlativo")
+        if not serie or correl is None:
+            if "-" in numero:
+                p1, p2 = numero.split("-", 1)
+                if not serie:
+                    serie = p1.strip()
+                if correl is None:
+                    correl = p2.strip()
+        correl_s = str(correl or "").strip()
+        if correl_s.isdigit():
+            correl_s = correl_s.zfill(8)
+        if not numero and serie and correl_s:
+            numero = f"{serie}-{correl_s}"
+        return numero, serie, correl_s
+
+    async def _ensure_sunat_company_or_explain(target: Message, telegram_user) -> Optional[int]:
+        user_id = await upsert_user(db, telegram_user.id, telegram_user.first_name, telegram_user.username)
+        company_id = await get_user_active_company_id(db, user_id)
+        if company_id is None:
+            batch_id = await get_or_create_draft_batch(db, user_id)
+            info = await get_draft_batch_info(db, batch_id)
+            if info and info.get("company_id"):
+                company_id = int(info["company_id"])
+                await set_user_active_company_id(db, user_id, company_id)
+        if company_id is None:
+            await target.answer("🏢 Primero selecciona tu empresa activa:", reply_markup=await kb_company_select(db, "active_company"))
+            return None
+        if company_id != sunat_company_id:
+            await target.answer("Esta empresa aún no tiene integración SUNAT configurada.")
+            return None
+        if sunat is None:
+            await target.answer("Falta configurar `SUNAT_API_BASE_URL` / `SUNAT_API_KEY` / `SUNAT_API_SECRET` en el servidor.")
+            return None
+        return company_id
+
+    @dispatcher.message(Command("facturas_sunat"))
+    async def cmd_facturas_sunat(message: Message):
+        await send_sunat_invoices(message, telegram_user=message.from_user, status="aceptado", page=1)
+
+    async def send_sunat_invoices(target: Message, *, telegram_user, status: str, page: int):
+        try:
+            ok = await _ensure_sunat_company_or_explain(target, telegram_user)
+            if ok is None:
+                return
+            page = max(1, int(page))
+            status = (status or "aceptado").strip()
+            per_page = 10
+            data = await sunat.list_facturas(sunat_status=status, por_pagina=per_page, pagina=page)
+            rows = data.get("datos") if isinstance(data, dict) else None
+            pag = data.get("paginacion") if isinstance(data, dict) else None
+            if not isinstance(rows, list):
+                rows = data.get("data") if isinstance(data, dict) else []
+            if not isinstance(rows, list):
+                rows = []
+
+            page_actual = int(pag.get("pagina_actual", page)) if isinstance(pag, dict) else page
+            total_pages = int(pag.get("ultima_pagina", page_actual)) if isinstance(pag, dict) else page_actual
+
+            title = "✅ Aceptadas" if status == "aceptado" else ("📋 Todas" if status == "all" else status)
+            lines = [f"📄 *Facturas SUNAT* — {title} (página {page_actual}/{max(1,total_pages)})\n"]
+
+            buttons = []
+            if not rows:
+                lines.append("No encontré facturas para ese filtro.")
+            else:
+                for idx, r in enumerate(rows[:per_page], start=1):
+                    if not isinstance(r, dict):
+                        continue
+                    numero, serie, correl = _sunat_extract_num(r)
+                    cliente = (r.get("cliente_razon_social") or r.get("cliente") or r.get("razon_social") or "").strip()
+                    mto = r.get("mto_imp_venta") or r.get("mto_total") or r.get("importe_total") or ""
+                    st = (r.get("sunat_status") or "").strip()
+                    desc = f"{idx}. {numero}"
+                    if cliente:
+                        desc += f" — {cliente}"
+                    if mto != "":
+                        desc += f" — S/ {mto}"
+                    if st:
+                        desc += f" — {st}"
+                    lines.append(desc)
+                    if serie and correl:
+                        buttons.append([InlineKeyboardButton(text=f"❌ Anular {numero}", callback_data=f"sunat_void:{serie}:{correl}")])
+
+            await target.answer("\n".join(lines), reply_markup=kb_sunat_invoices(page_actual, max(1, total_pages), status, buttons))
+        except Exception:
+            log.exception("send_sunat_invoices failed")
+            await target.answer("Ocurrió un error al listar las facturas SUNAT.")
+
+    @dispatcher.callback_query(F.data.startswith("sunat_list:"))
+    async def cb_sunat_list(call: CallbackQuery):
+        try:
+            _, status, page_s = call.data.split(":", 2)
+            page = int(page_s)
+        except Exception:
+            await call.answer("Parámetros inválidos", show_alert=True)
+            return
+        await send_sunat_invoices(call.message, telegram_user=call.from_user, status=status, page=page)
+        await call.answer()
+
+    @dispatcher.callback_query(F.data.startswith("sunat_void:"))
+    async def cb_sunat_void(call: CallbackQuery, state: FSMContext):
+        try:
+            _, serie, correl = call.data.split(":", 2)
+        except Exception:
+            await call.answer("Parámetros inválidos", show_alert=True)
+            return
+        ok = await _ensure_sunat_company_or_explain(call.message, call.from_user)
+        if ok is None:
+            await call.answer()
+            return
+        await state.set_state(SunatVoidFlow.waiting_motivo)
+        await state.update_data(void={"serie": serie, "correlativo": correl})
+        await call.message.answer(
+            f"❌ *Anular factura* `{serie}-{correl}`\n"
+            "Escribe el *motivo* de la anulación (obligatorio)."
+        )
+        await call.answer()
+
+    @dispatcher.message(SunatVoidFlow.waiting_motivo)
+    async def on_sunat_void_motivo(message: Message, state: FSMContext):
+        motivo = (message.text or "").strip()
+        if motivo == "":
+            await message.answer("Escribe un motivo válido.")
+            return
+        data = await state.get_data()
+        v = data.get("void") or {}
+        serie = (v.get("serie") or "").strip()
+        correl = (v.get("correlativo") or "").strip()
+        if not serie or not correl:
+            await message.answer("No encontré los datos de la factura a anular. Intenta desde la lista.")
+            await state.clear()
+            return
+        if sunat is None:
+            await message.answer("Falta configurar `SUNAT_API_BASE_URL` / `SUNAT_API_KEY` / `SUNAT_API_SECRET` en el servidor.")
+            await state.clear()
+            return
+        payload = {
+            "fecha_generacion": datetime.now(TZ).date().isoformat(),
+            "detalles": [
+                {
+                    "tipo_documento": "01",
+                    "serie": serie,
+                    "correlativo": correl,
+                    "motivo": motivo,
+                }
+            ],
+        }
+        try:
+            await message.answer("🕒 Enviando anulación a SUNAT…")
+            res = await sunat.create_anulacion(payload)
+            msg = (res.get("mensaje") if isinstance(res, dict) else None) or "Solicitud enviada."
+            await message.answer(f"✅ Anulación registrada para `{serie}-{correl}`.\n{msg}")
+        except Exception:
+            log.exception("sunat_void failed")
+            await message.answer("Ocurrió un error al anular la factura en SUNAT.")
+        finally:
+            await state.clear()
 
     @dispatcher.callback_query(F.data == "draft_set_ruc")
     async def cb_draft_set_ruc(call: CallbackQuery, state: FSMContext):

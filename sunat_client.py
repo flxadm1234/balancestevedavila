@@ -27,10 +27,17 @@ class SunatClient:
             "Content-Type": "application/json",
         }
 
-    async def _json(self, method: str, path: str, *, body: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    async def _json(
+        self,
+        method: str,
+        path: str,
+        *,
+        body: Optional[Dict[str, Any]] = None,
+        params: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
         url = f"{self.base_url}{path}"
         async with aiohttp.ClientSession() as session:
-            async with session.request(method, url, headers=self._headers(), json=body) as resp:
+            async with session.request(method, url, headers=self._headers(), json=body, params=params) as resp:
                 data = await resp.json(content_type=None)
                 if resp.status >= 400:
                     raise RuntimeError(f"HTTP {resp.status}: {data}")
@@ -44,6 +51,17 @@ class SunatClient:
 
     async def get_factura(self, factura_id: int) -> Dict[str, Any]:
         data = await self._json("GET", f"/facturas/{factura_id}")
+        return data.get("datos") or {}
+
+    async def list_facturas(self, *, sunat_status: Optional[str] = None, por_pagina: int = 50, pagina: int = 1) -> Dict[str, Any]:
+        params: Dict[str, Any] = {"por_pagina": por_pagina, "pagina": pagina}
+        if sunat_status and sunat_status != "all":
+            params["sunat_status"] = sunat_status
+        data = await self._json("GET", "/facturas", params=params)
+        return data.get("datos") or {}
+
+    async def create_anulacion(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        data = await self._json("POST", "/anulaciones", body=payload)
         return data.get("datos") or {}
 
     async def download_pdf(self, factura_id: int, *, fmt: str = "a4") -> Tuple[bytes, str]:
@@ -64,4 +82,3 @@ class SunatClient:
                 if "filename=" in cd:
                     filename = cd.split("filename=", 1)[1].strip().strip("\"'")
                 return content, filename
-
