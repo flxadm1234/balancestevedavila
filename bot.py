@@ -52,6 +52,7 @@ from db import (
 
 from ai import AI
 from sunat_client import SunatClient
+from ruc_lookup_client import RucLookupClient
 
 
 
@@ -76,6 +77,7 @@ class InvoiceEmitFlow(StatesGroup):
     waiting_info = State()
     waiting_service = State()
     waiting_client_ruc = State()
+    waiting_client_name = State()
     waiting_amount = State()
 
 
@@ -442,6 +444,7 @@ async def main():
     sunat_sucursal_id = int(os.getenv("SUNAT_SUCURSAL_ID", "3"))
     sunat_tip_afe_igv = (os.getenv("SUNAT_TIP_AFE_IGV", "20") or "20").strip()
     sunat_porcentaje_igv = int(os.getenv("SUNAT_PORCENTAJE_IGV", "0"))
+    ruc_lookup = RucLookupClient.from_env()
 
     log.info("MAIN: inicialización ok, iniciando polling…")
 
@@ -893,6 +896,7 @@ async def main():
         inv = data.get("invoice") or {}
         service = (inv.get("service_description") or "").strip()
         ruc = _digits_only(inv.get("client_ruc") or "")
+        client_name = (inv.get("client_name") or "").strip()
         amount = inv.get("amount")
 
         if service == "":
@@ -902,6 +906,10 @@ async def main():
         if len(ruc) != 11:
             await state.set_state(InvoiceEmitFlow.waiting_client_ruc)
             await message.answer("🪪 Escribe el *RUC del cliente* (11 dígitos) (obligatorio):")
+            return
+        if client_name == "":
+            await state.set_state(InvoiceEmitFlow.waiting_client_name)
+            await message.answer("🏷️ Escribe la *Razón social* del cliente (obligatorio):")
             return
         try:
             amount_val = float(amount) if amount is not None else None
@@ -914,6 +922,7 @@ async def main():
 
         inv["service_description"] = service
         inv["client_ruc"] = ruc
+        inv["client_name"] = client_name
         inv["amount"] = amount_val
         issue_date = (inv.get("issue_date") or "").strip()
         if issue_date == "":
@@ -985,6 +994,31 @@ async def main():
         data = await state.get_data()
         inv = data.get("invoice") or {}
         inv["client_ruc"] = txt
+        if len(txt) == 11 and (inv.get("client_name") is None or str(inv.get("client_name") or "").strip() == ""):
+            if ruc_lookup is not None:
+                await message.answer("🔎 Consultando SUNAT por RUC…")
+                info = await ruc_lookup.lookup(txt)
+                if info:
+                    name = RucLookupClient.extract_name(info)
+                    if name:
+                        inv["client_name"] = name
+                        await message.answer(f"✅ Razón social encontrada: *{name}*")
+                    else:
+                        await message.answer("No encontré la razón social en la respuesta. Escríbela manualmente.")
+                else:
+                    await message.answer("No pude consultar el RUC en este momento. Escríbeme la razón social manualmente.")
+        await state.update_data(invoice=inv)
+        await _invoice_next(message, state)
+
+    @dispatcher.message(InvoiceEmitFlow.waiting_client_name)
+    async def on_invoice_waiting_client_name(message: Message, state: FSMContext):
+        txt = (message.text or "").strip()
+        if txt == "":
+            await message.answer("Escribe una razón social válida.")
+            return
+        data = await state.get_data()
+        inv = data.get("invoice") or {}
+        inv["client_name"] = txt
         await state.update_data(invoice=inv)
         await _invoice_next(message, state)
 
