@@ -4,6 +4,13 @@ from typing import Any, Dict, Optional
 import aiohttp
 
 
+def _unquote_env(s: str) -> str:
+    s = (s or "").strip()
+    if len(s) >= 2 and ((s[0] == s[-1] == '"') or (s[0] == s[-1] == "'")):
+        return s[1:-1].strip()
+    return s
+
+
 class RucLookupClient:
     def __init__(self, base_url: str, token: str = "", header_name: str = "Authorization"):
         self.base_url = base_url.rstrip("/")
@@ -12,11 +19,11 @@ class RucLookupClient:
 
     @classmethod
     def from_env(cls) -> Optional["RucLookupClient"]:
-        base_url = (os.getenv("RUC_LOOKUP_BASE_URL") or "").strip()
+        base_url = _unquote_env(os.getenv("RUC_LOOKUP_BASE_URL") or "")
         if not base_url:
-            base_url = (os.getenv("RUC_LOOKUP_BASE_URL_FALLBACK") or "").strip() or "https://oficina.stevedavila.com"
-        token = (os.getenv("RUC_LOOKUP_TOKEN") or "").strip()
-        header_name = (os.getenv("RUC_LOOKUP_HEADER") or "x-api-key").strip()
+            base_url = _unquote_env(os.getenv("RUC_LOOKUP_BASE_URL_FALLBACK") or "") or "https://oficina.stevedavila.com"
+        token = _unquote_env(os.getenv("RUC_LOOKUP_TOKEN") or "")
+        header_name = _unquote_env(os.getenv("RUC_LOOKUP_HEADER") or "x-api-key")
         return cls(base_url=base_url, token=token, header_name=header_name)
 
     async def lookup(self, ruc: str) -> Optional[Dict[str, Any]]:
