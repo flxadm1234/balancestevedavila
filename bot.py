@@ -194,10 +194,11 @@ def kb_actions(kind: str = "expense"):
         ],
         [
             InlineKeyboardButton(text="🏢 Empresa", callback_data="company_menu"),
-            InlineKeyboardButton(text="🧾 Factura", callback_data="invoice_menu"),
-            InlineKeyboardButton(text="🪪 RUC", callback_data="draft_set_ruc"),
+            InlineKeyboardButton(text="� RUC", callback_data="draft_set_ruc"),
+            InlineKeyboardButton(text="� Emitir SUNAT", callback_data="invoice_emit_start"),
         ],
         [
+            InlineKeyboardButton(text="🧾 N° Comprobante", callback_data="draft_set_invoice"),
             InlineKeyboardButton(text="❌ Cancelar", callback_data="draft_cancel"),
             InlineKeyboardButton(text="⚙️ Modo", callback_data="mode_menu"),
         ]
@@ -206,8 +207,8 @@ def kb_actions(kind: str = "expense"):
 
 def kb_invoice_menu():
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🧾 Emitir factura (SUNAT)", callback_data="invoice_emit_start")],
-        [InlineKeyboardButton(text="✏️ Editar N° (registro)", callback_data="draft_set_invoice")],
+        [InlineKeyboardButton(text="🧾 Emitir SUNAT", callback_data="invoice_emit_start")],
+        [InlineKeyboardButton(text="🧾 N° Comprobante", callback_data="draft_set_invoice")],
         [InlineKeyboardButton(text="⬅️ Volver", callback_data="draft_view")],
     ])
 
@@ -439,6 +440,8 @@ async def main():
     sunat_company_id = int(os.getenv("SUNAT_COMPANY_ID", "1"))
     sunat_factura_serie = (os.getenv("SUNAT_FACTURA_SERIE", "F001") or "F001").strip()
     sunat_sucursal_id = int(os.getenv("SUNAT_SUCURSAL_ID", "3"))
+    sunat_tip_afe_igv = (os.getenv("SUNAT_TIP_AFE_IGV", "20") or "20").strip()
+    sunat_porcentaje_igv = int(os.getenv("SUNAT_PORCENTAJE_IGV", "0"))
 
     log.info("MAIN: inicialización ok, iniciando polling…")
 
@@ -655,7 +658,7 @@ async def main():
         needs_invoice = await _needs_invoice_prompt_for_confirm(batch_id)
         if needs_invoice:
             await state.set_state(ConfirmFlow.waiting_invoice_number)
-            await call.message.answer("🧾 Escribe el número de factura (ej: F001-00001234) o `-` para omitir:")
+            await call.message.answer("🧾 Escribe el *N° de comprobante* (ej: F001-00001234, B001-00001234) o `-` para omitir:")
             await call.answer()
             return
 
@@ -682,7 +685,7 @@ async def main():
         needs_invoice = await _needs_invoice_prompt_for_confirm(batch_id)
         if needs_invoice:
             await state.set_state(ConfirmFlow.waiting_invoice_number)
-            await message.answer("🧾 Escribe el número de factura (ej: F001-00001234) o `-` para omitir:")
+            await message.answer("🧾 Escribe el *N° de comprobante* (ej: F001-00001234, B001-00001234) o `-` para omitir:")
             return
 
         data = await state.get_data()
@@ -793,7 +796,13 @@ async def main():
 
     @dispatcher.callback_query(F.data == "invoice_menu")
     async def cb_invoice_menu(call: CallbackQuery):
-        await call.message.answer("🧾 *Factura*", reply_markup=kb_invoice_menu())
+        await call.message.answer(
+            "🧾 *Factura*\n"
+            "Este botón fue actualizado para evitar confusión:\n"
+            "• *🧾 Emitir SUNAT* = generar PDF real en SUNAT\n"
+            "• *🧾 N° Comprobante* = solo guardar el número en tu registro\n",
+            reply_markup=kb_invoice_menu(),
+        )
         await call.answer()
 
     def _digits_only(s: str) -> str:
@@ -815,6 +824,8 @@ async def main():
             "serie": sunat_factura_serie,
             "sucursal_id": sunat_sucursal_id,
             "fecha_emision": data["issue_date"],
+            "tipo_moneda": "PEN",
+            "forma_pago": "Contado",
             "cliente": {
                 "tipo_doc": "6",
                 "num_doc": data["client_ruc"],
@@ -827,7 +838,8 @@ async def main():
                     "unidad": "ZZ",
                     "cantidad": 1,
                     "precio_unitario": round(float(data["amount"]), 2),
-                    "tip_afe_igv": "10",
+                    "tip_afe_igv": sunat_tip_afe_igv,
+                    "porcentaje_igv": sunat_porcentaje_igv,
                 }
             ],
         }
@@ -1008,7 +1020,7 @@ async def main():
     @dispatcher.callback_query(F.data == "draft_set_invoice")
     async def cb_draft_set_invoice(call: CallbackQuery, state: FSMContext):
         await state.set_state(DraftMetaFlow.waiting_invoice_number)
-        await call.message.answer("🧾 Escribe el número de factura para este borrador o `-` para borrar:")
+        await call.message.answer("🧾 Escribe el *N° de comprobante* para este borrador o `-` para borrar:")
         await call.answer()
 
     @dispatcher.message(DraftMetaFlow.waiting_invoice_number)
@@ -1022,7 +1034,7 @@ async def main():
         await state.clear()
 
         mode = await get_user_mode(db, message.from_user.id)
-        await _send_draft(message, db, user_id, "✅ *Factura actualizada.*", mode)
+        await _send_draft(message, db, user_id, "✅ *N° de comprobante actualizado.*", mode)
 
     # -----------------------------
     # COMANDOS REGISTROS (LOS TUYOS)
