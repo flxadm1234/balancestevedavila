@@ -3,3 +3,4 @@ asyncpg
 python-dotenv
 openai
 openpyxl
+aiohttp

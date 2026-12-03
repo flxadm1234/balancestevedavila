@@ -5,6 +5,7 @@ sys.excepthook = lambda t, v, tb: (__import__("traceback").print_exception(t, v,
 import os
 
 import math
+import asyncio
 from tempfile import NamedTemporaryFile
 from aiogram.types import FSInputFile
 from openpyxl import Workbook
@@ -50,6 +51,7 @@ from db import (
 )
 
 from ai import AI
+from sunat_client import SunatClient
 
 
 
@@ -68,6 +70,13 @@ class ConfirmFlow(StatesGroup):
 class DraftMetaFlow(StatesGroup):
     waiting_company_ruc = State()
     waiting_invoice_number = State()
+
+
+class InvoiceEmitFlow(StatesGroup):
+    waiting_info = State()
+    waiting_service = State()
+    waiting_client_ruc = State()
+    waiting_amount = State()
 
 
 def parse_dt_range(args: str):
@@ -185,13 +194,21 @@ def kb_actions(kind: str = "expense"):
         ],
         [
             InlineKeyboardButton(text="🏢 Empresa", callback_data="company_menu"),
-            InlineKeyboardButton(text="🧾 Factura", callback_data="draft_set_invoice"),
+            InlineKeyboardButton(text="🧾 Factura", callback_data="invoice_menu"),
             InlineKeyboardButton(text="🪪 RUC", callback_data="draft_set_ruc"),
         ],
         [
             InlineKeyboardButton(text="❌ Cancelar", callback_data="draft_cancel"),
             InlineKeyboardButton(text="⚙️ Modo", callback_data="mode_menu"),
         ]
+    ])
+
+
+def kb_invoice_menu():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🧾 Emitir factura (SUNAT)", callback_data="invoice_emit_start")],
+        [InlineKeyboardButton(text="✏️ Editar N° (registro)", callback_data="draft_set_invoice")],
+        [InlineKeyboardButton(text="⬅️ Volver", callback_data="draft_view")],
     ])
 
 
@@ -418,6 +435,10 @@ async def main():
         extract_model=os.getenv("OPENAI_EXTRACT_MODEL", "gpt-5-mini"),
         transcribe_model=os.getenv("OPENAI_TRANSCRIBE_MODEL", "gpt-4o-mini-transcribe"),
     )
+    sunat = SunatClient.from_env()
+    sunat_company_id = int(os.getenv("SUNAT_COMPANY_ID", "1"))
+    sunat_factura_serie = (os.getenv("SUNAT_FACTURA_SERIE", "F001") or "F001").strip()
+    sunat_sucursal_id = int(os.getenv("SUNAT_SUCURSAL_ID", "3"))
 
     log.info("MAIN: inicialización ok, iniciando polling…")
 
@@ -769,6 +790,201 @@ async def main():
         mode = await get_user_mode(db, call.from_user.id)
         await _send_draft(call.message, db, user_id, "✅ *Empresa activa actualizada.*", mode)
         await call.answer()
+
+    @dispatcher.callback_query(F.data == "invoice_menu")
+    async def cb_invoice_menu(call: CallbackQuery):
+        await call.message.answer("🧾 *Factura*", reply_markup=kb_invoice_menu())
+        await call.answer()
+
+    def _digits_only(s: str) -> str:
+        import re
+        return re.sub(r"\D+", "", s or "")
+
+    def _parse_amount(s: str):
+        import re
+        m = re.search(r"([0-9]+(?:[\\.,][0-9]+)?)", (s or "").replace(",", "."))
+        return float(m.group(1)) if m else None
+
+    async def _emit_sunat_factura(message: Message, data: dict, state: FSMContext) -> None:
+        if sunat is None:
+            await message.answer("No está configurada la integración SUNAT en este servidor.")
+            await state.clear()
+            return
+
+        payload = {
+            "serie": sunat_factura_serie,
+            "sucursal_id": sunat_sucursal_id,
+            "fecha_emision": data["issue_date"],
+            "cliente": {
+                "tipo_doc": "6",
+                "num_doc": data["client_ruc"],
+                "razon_social": data.get("client_name") or "CLIENTE",
+                "direccion": data.get("client_address") or "",
+            },
+            "items": [
+                {
+                    "descripcion": data["service_description"],
+                    "unidad": "ZZ",
+                    "cantidad": 1,
+                    "precio_unitario": round(float(data["amount"]), 2),
+                    "tip_afe_igv": "10",
+                }
+            ],
+        }
+
+        await message.answer("🧾 Generando factura y enviando a SUNAT…")
+        created = await sunat.create_factura(payload)
+        factura_id = int(created.get("id"))
+        numero = (created.get("numero_completo") or "").strip() or f"{sunat_factura_serie}-{created.get('correlativo', '')}"
+
+        sunat_status = (created.get("sunat_status") or "").strip()
+        det = created
+        for _ in range(15):
+            if sunat_status in ("aceptado", "rechazado"):
+                break
+            await asyncio.sleep(4)
+            det = await sunat.get_factura(factura_id)
+            sunat_status = (det.get("sunat_status") or "").strip() or (det.get("sunat", {}) or {}).get("estado", "")
+
+        if sunat_status != "aceptado":
+            code = det.get("sunat_code")
+            desc = det.get("sunat_description")
+            extra = ""
+            if code or desc:
+                extra = f"\nSUNAT: {code or '-'} — {desc or '-'}"
+            await message.answer(f"⚠️ Factura {numero} quedó en estado: *{sunat_status or 'pendiente'}*{extra}")
+            await state.clear()
+            return
+
+        pdf_bytes, filename = await sunat.download_pdf(factura_id, fmt="a4")
+        if not filename.lower().endswith(".pdf"):
+            filename = f"{numero}.pdf"
+
+        with NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
+            path = tmp.name
+            tmp.write(pdf_bytes)
+
+        await message.answer_document(
+            FSInputFile(path, filename=filename),
+            caption=(
+                f"✅ *Factura aceptada*\n"
+                f"📄 {numero}\n"
+                f"🪪 RUC cliente: {data['client_ruc']}\n"
+                f"🧾 Servicio: {data['service_description']}\n"
+                f"💰 Monto: S/ {float(data['amount']):.2f}"
+            ),
+        )
+        await state.clear()
+
+    async def _invoice_next(message: Message, state: FSMContext) -> None:
+        data = await state.get_data()
+        inv = data.get("invoice") or {}
+        service = (inv.get("service_description") or "").strip()
+        ruc = _digits_only(inv.get("client_ruc") or "")
+        amount = inv.get("amount")
+
+        if service == "":
+            await state.set_state(InvoiceEmitFlow.waiting_service)
+            await message.answer("✍️ Escribe la *descripción del servicio* (obligatorio):")
+            return
+        if len(ruc) != 11:
+            await state.set_state(InvoiceEmitFlow.waiting_client_ruc)
+            await message.answer("🪪 Escribe el *RUC del cliente* (11 dígitos) (obligatorio):")
+            return
+        try:
+            amount_val = float(amount) if amount is not None else None
+        except Exception:
+            amount_val = None
+        if amount_val is None or amount_val <= 0:
+            await state.set_state(InvoiceEmitFlow.waiting_amount)
+            await message.answer("💰 Escribe el *monto total* (obligatorio). Ej: `4000` o `4000.50`")
+            return
+
+        inv["service_description"] = service
+        inv["client_ruc"] = ruc
+        inv["amount"] = amount_val
+        issue_date = (inv.get("issue_date") or "").strip()
+        if issue_date == "":
+            issue_date = datetime.now(TZ).date().isoformat()
+        inv["issue_date"] = issue_date
+        await state.update_data(invoice=inv)
+        await _emit_sunat_factura(message, inv, state)
+
+    @dispatcher.callback_query(F.data == "invoice_emit_start")
+    async def cb_invoice_emit_start(call: CallbackQuery, state: FSMContext):
+        user_id = await upsert_user(db, call.from_user.id, call.from_user.first_name, call.from_user.username)
+        company_id = await get_user_active_company_id(db, user_id)
+        if company_id is None:
+            await call.message.answer("🏢 Primero selecciona tu empresa activa:", reply_markup=await kb_company_select(db, "active_company"))
+            await call.answer()
+            return
+        if company_id != sunat_company_id:
+            await call.message.answer("Esta empresa aún no tiene integración SUNAT configurada.")
+            await call.answer()
+            return
+        if sunat is None:
+            await call.message.answer("Falta configurar SUNAT_API_BASE_URL / SUNAT_API_KEY / SUNAT_API_SECRET en el servidor.")
+            await call.answer()
+            return
+
+        await state.set_state(InvoiceEmitFlow.waiting_info)
+        await state.update_data(invoice={})
+        await call.message.answer(
+            "🧾 *Emitir factura SUNAT*\n"
+            "Envíame en un solo mensaje (si puedes):\n"
+            "• Servicio\n"
+            "• RUC del cliente\n"
+            "• Monto total\n\n"
+            "Ej:\n"
+            "`Servicio: asesoría legal | RUC: 10727016444 | Monto: 4000`"
+        )
+        await call.answer()
+
+    @dispatcher.message(InvoiceEmitFlow.waiting_info)
+    async def on_invoice_waiting_info(message: Message, state: FSMContext):
+        text = (message.text or "").strip()
+        if text == "":
+            await message.answer("Envíame el texto con los datos de la factura.")
+            return
+        extracted = ai.extract_invoice_from_text(text, datetime.now(TZ))
+        inv = {
+            "service_description": extracted.get("service_description"),
+            "client_ruc": extracted.get("client_ruc"),
+            "client_name": extracted.get("client_name"),
+            "client_address": extracted.get("client_address"),
+            "amount": extracted.get("amount"),
+            "issue_date": extracted.get("issue_date"),
+        }
+        await state.update_data(invoice=inv)
+        await _invoice_next(message, state)
+
+    @dispatcher.message(InvoiceEmitFlow.waiting_service)
+    async def on_invoice_waiting_service(message: Message, state: FSMContext):
+        txt = (message.text or "").strip()
+        data = await state.get_data()
+        inv = data.get("invoice") or {}
+        inv["service_description"] = txt
+        await state.update_data(invoice=inv)
+        await _invoice_next(message, state)
+
+    @dispatcher.message(InvoiceEmitFlow.waiting_client_ruc)
+    async def on_invoice_waiting_ruc(message: Message, state: FSMContext):
+        txt = _digits_only((message.text or "").strip())
+        data = await state.get_data()
+        inv = data.get("invoice") or {}
+        inv["client_ruc"] = txt
+        await state.update_data(invoice=inv)
+        await _invoice_next(message, state)
+
+    @dispatcher.message(InvoiceEmitFlow.waiting_amount)
+    async def on_invoice_waiting_amount(message: Message, state: FSMContext):
+        txt = (message.text or "").strip()
+        amt = _parse_amount(txt)
+        data = await state.get_data()
+        inv = data.get("invoice") or {}
+        inv["amount"] = amt
+        await state.update_data(invoice=inv)
+        await _invoice_next(message, state)
 
     @dispatcher.callback_query(F.data == "draft_set_ruc")
     async def cb_draft_set_ruc(call: CallbackQuery, state: FSMContext):

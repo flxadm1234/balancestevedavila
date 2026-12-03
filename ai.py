@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Optional, Dict, Any
 from openai import OpenAI
 
-from prompts import EXTRACTION_INSTRUCTIONS, EDIT_INSTRUCTIONS
+from prompts import EXTRACTION_INSTRUCTIONS, EDIT_INSTRUCTIONS, INVOICE_EXTRACTION_INSTRUCTIONS
 
 def _data_url(mime: str, content_bytes: bytes) -> str:
     b64 = base64.b64encode(content_bytes).decode("utf-8")
@@ -106,3 +106,17 @@ class AI:
             if out["datetime"] == "":
                 out["datetime"] = None
         return out
+
+    def extract_invoice_from_text(self, text: str, message_datetime: datetime) -> Dict[str, Any]:
+        resp = self.client.responses.create(
+            model=self.extract_model,
+            instructions=INVOICE_EXTRACTION_INSTRUCTIONS,
+            input=[{
+                "role": "user",
+                "content": [
+                    {"type": "input_text", "text": f"message_datetime: {message_datetime.isoformat()}"},
+                    {"type": "input_text", "text": text},
+                ],
+            }],
+        )
+        return _safe_json(resp.output_text)
