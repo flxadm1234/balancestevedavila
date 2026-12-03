@@ -1269,8 +1269,19 @@ async def main():
                     if st:
                         desc += f" — {st}"
                     lines.append(desc)
+                    fid = r.get("id") or r.get("factura_id") or r.get("invoice_id")
+                    try:
+                        fid_int = int(fid) if fid is not None else 0
+                    except Exception:
+                        fid_int = 0
+
+                    row_btns = []
+                    if fid_int > 0:
+                        row_btns.append(InlineKeyboardButton(text=f"📥 PDF {numero}", callback_data=f"sunat_pdf:{fid_int}"))
                     if serie and correl:
-                        buttons.append([InlineKeyboardButton(text=f"❌ Anular {numero}", callback_data=f"sunat_void:{serie}:{correl}")])
+                        row_btns.append(InlineKeyboardButton(text=f"❌ Anular {numero}", callback_data=f"sunat_void:{serie}:{correl}"))
+                    if row_btns:
+                        buttons.append(row_btns)
 
             await target.answer(
                 "\n".join(lines),
@@ -1298,6 +1309,45 @@ async def main():
             return
         await send_sunat_invoices(call.message, telegram_user=call.from_user, status=status, page=page)
         await call.answer()
+
+    @dispatcher.callback_query(F.data.startswith("sunat_pdf:"))
+    async def cb_sunat_pdf(call: CallbackQuery):
+        try:
+            _, fid_s = call.data.split(":", 1)
+            factura_id = int(fid_s)
+        except Exception:
+            await call.answer("ID inválido", show_alert=True)
+            return
+
+        ok = await _ensure_sunat_company_or_explain(call.message, call.from_user)
+        if ok is None:
+            await call.answer()
+            return
+        if sunat is None:
+            await call.answer()
+            return
+
+        try:
+            await call.message.answer("📥 Descargando PDF…", parse_mode=None)
+            pdf_bytes, filename = await sunat.download_pdf(factura_id, fmt="a4")
+            if not filename.lower().endswith(".pdf"):
+                filename = f"factura_{factura_id}.pdf"
+            with NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
+                path = tmp.name
+                tmp.write(pdf_bytes)
+            await call.message.answer_document(
+                FSInputFile(path, filename=filename),
+                caption=f"PDF factura ID {factura_id}",
+                parse_mode=None,
+            )
+        except Exception as e:
+            log.exception("sunat_pdf failed")
+            msg = str(e)
+            if len(msg) > 250:
+                msg = msg[:250] + "..."
+            await call.message.answer(f"No pude descargar el PDF.\nDetalle: {msg}", parse_mode=None)
+        finally:
+            await call.answer()
 
     @dispatcher.callback_query(F.data.startswith("sunat_void:"))
     async def cb_sunat_void(call: CallbackQuery, state: FSMContext):
