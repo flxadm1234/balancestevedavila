@@ -95,6 +95,11 @@ class InvoiceEmitFlow(StatesGroup):
 class SunatVoidFlow(StatesGroup):
     waiting_motivo = State()
 
+def kb_invoice_cancel():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="❌ Cancelar emisión", callback_data="invoice_emit_cancel")],
+    ])
+
 
 def parse_dt_range(args: str):
     parts = args.strip().split()
@@ -1052,7 +1057,21 @@ async def main():
             "• Monto total\n\n"
             "Ej:\n"
             "`Servicio: asesoría legal | RUC: 10727016444 | Monto: 4000`"
-        )
+        , reply_markup=kb_invoice_cancel())
+
+    async def cancel_invoice_emit_flow(target: Message, telegram_user, state: FSMContext) -> None:
+        await state.clear()
+        try:
+            user_id = await upsert_user(db, telegram_user.id, telegram_user.first_name, telegram_user.username)
+            mode = await get_user_mode(db, telegram_user.id)
+            await _send_draft(target, db, user_id, "❌ *Emisión SUNAT cancelada.*", mode)
+        except Exception:
+            await target.answer("❌ Emisión SUNAT cancelada.", reply_markup=kb_actions())
+
+    @dispatcher.callback_query(F.data == "invoice_emit_cancel")
+    async def cb_invoice_emit_cancel(call: CallbackQuery, state: FSMContext):
+        await cancel_invoice_emit_flow(call.message, call.from_user, state)
+        await call.answer()
 
     @dispatcher.callback_query(F.data == "invoice_emit_start")
     async def cb_invoice_emit_start(call: CallbackQuery, state: FSMContext):
@@ -1081,6 +1100,9 @@ async def main():
     @dispatcher.message(InvoiceEmitFlow.waiting_info)
     async def on_invoice_waiting_info(message: Message, state: FSMContext):
         text = (message.text or "").strip()
+        if text in ("❌ Cancelar", "/cancelar"):
+            await cancel_invoice_emit_flow(message, message.from_user, state)
+            return
         if text == "":
             await message.answer("Envíame el texto con los datos de la factura.")
             return
@@ -1099,6 +1121,9 @@ async def main():
     @dispatcher.message(InvoiceEmitFlow.waiting_service)
     async def on_invoice_waiting_service(message: Message, state: FSMContext):
         txt = (message.text or "").strip()
+        if txt in ("❌ Cancelar", "/cancelar"):
+            await cancel_invoice_emit_flow(message, message.from_user, state)
+            return
         data = await state.get_data()
         inv = data.get("invoice") or {}
         inv["service_description"] = txt
@@ -1108,6 +1133,9 @@ async def main():
     @dispatcher.message(InvoiceEmitFlow.waiting_client_ruc)
     async def on_invoice_waiting_ruc(message: Message, state: FSMContext):
         txt = _digits_only((message.text or "").strip())
+        if (message.text or "").strip() in ("❌ Cancelar", "/cancelar"):
+            await cancel_invoice_emit_flow(message, message.from_user, state)
+            return
         data = await state.get_data()
         inv = data.get("invoice") or {}
         inv["client_ruc"] = txt
@@ -1119,7 +1147,7 @@ async def main():
                     name = RucLookupClient.extract_name(info)
                     if name:
                         inv["client_name"] = name
-                        await message.answer(f"✅ Razón social encontrada: *{name}*")
+                        await message.answer(f"✅ Razón social encontrada: {name}", parse_mode=None)
                     else:
                         await message.answer("No encontré la razón social en la respuesta. Escríbela manualmente.")
                 else:
@@ -1130,6 +1158,9 @@ async def main():
     @dispatcher.message(InvoiceEmitFlow.waiting_client_name)
     async def on_invoice_waiting_client_name(message: Message, state: FSMContext):
         txt = (message.text or "").strip()
+        if txt in ("❌ Cancelar", "/cancelar"):
+            await cancel_invoice_emit_flow(message, message.from_user, state)
+            return
         if txt == "":
             await message.answer("Escribe una razón social válida.")
             return
@@ -1142,6 +1173,9 @@ async def main():
     @dispatcher.message(InvoiceEmitFlow.waiting_amount)
     async def on_invoice_waiting_amount(message: Message, state: FSMContext):
         txt = (message.text or "").strip()
+        if txt in ("❌ Cancelar", "/cancelar"):
+            await cancel_invoice_emit_flow(message, message.from_user, state)
+            return
         amt = _parse_amount(txt)
         data = await state.get_data()
         inv = data.get("invoice") or {}
@@ -1210,8 +1244,8 @@ async def main():
             page_actual = int(pag.get("pagina_actual", page)) if isinstance(pag, dict) else page
             total_pages = int(pag.get("ultima_pagina", page_actual)) if isinstance(pag, dict) else page_actual
 
-            title = "✅ Aceptadas" if status == "aceptado" else ("📋 Todas" if status == "all" else status)
-            lines = [f"📄 *Facturas SUNAT* — {title} (página {page_actual}/{max(1,total_pages)})\n"]
+            title = "Aceptadas" if status == "aceptado" else ("Todas" if status == "all" else status)
+            lines = [f"FACTURAS SUNAT - {title} (página {page_actual}/{max(1,total_pages)})\n"]
 
             buttons = []
             if not rows:
@@ -1235,10 +1269,21 @@ async def main():
                     if serie and correl:
                         buttons.append([InlineKeyboardButton(text=f"❌ Anular {numero}", callback_data=f"sunat_void:{serie}:{correl}")])
 
-            await target.answer("\n".join(lines), reply_markup=kb_sunat_invoices(page_actual, max(1, total_pages), status, buttons))
-        except Exception:
+            await target.answer(
+                "\n".join(lines),
+                reply_markup=kb_sunat_invoices(page_actual, max(1, total_pages), status, buttons),
+                parse_mode=None,
+            )
+        except Exception as e:
             log.exception("send_sunat_invoices failed")
-            await target.answer("Ocurrió un error al listar las facturas SUNAT.")
+            msg = str(e)
+            if len(msg) > 300:
+                msg = msg[:300] + "..."
+            await target.answer(
+                "Ocurrió un error al listar las facturas SUNAT.\n"
+                f"Detalle: {msg}",
+                parse_mode=None,
+            )
 
     @dispatcher.callback_query(F.data.startswith("sunat_list:"))
     async def cb_sunat_list(call: CallbackQuery):
