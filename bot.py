@@ -1029,7 +1029,10 @@ async def main():
                         client_name = name
             if client_name == "":
                 await state.set_state(InvoiceEmitFlow.waiting_client_name)
-                await message.answer("🏷️ Escribe la *Razón social* del cliente (obligatorio):")
+                if inv.get("_client_name_lookup_attempted"):
+                    await message.answer("🏷️ No pude obtener la razón social automáticamente. Escríbela (obligatorio):")
+                else:
+                    await message.answer("🏷️ Escribe la *Razón social* del cliente (obligatorio):")
                 return
         try:
             amount_val = float(amount) if amount is not None else None

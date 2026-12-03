@@ -43,18 +43,28 @@ class RucLookupClient:
 
     @staticmethod
     def extract_name(data: Dict[str, Any]) -> Optional[str]:
+        if data.get("encontrado") is False:
+            return None
+
         c = data.get("contribuyente")
         if isinstance(c, dict):
             val = c.get("razon_social")
             if isinstance(val, str) and val.strip():
                 return val.strip()
 
+        d = data.get("data")
+        if isinstance(d, dict):
+            c2 = d.get("contribuyente")
+            if isinstance(c2, dict):
+                val = c2.get("razon_social")
+                if isinstance(val, str) and val.strip():
+                    return val.strip()
+
         for key in ("razon_social", "razonSocial", "nombre", "name", "nombre_o_razon_social", "denominacion"):
             val = data.get(key)
             if isinstance(val, str) and val.strip():
                 return val.strip()
 
-        d = data.get("data")
         if isinstance(d, dict):
             for key in ("razon_social", "razonSocial", "nombre", "name", "nombre_o_razon_social", "denominacion"):
                 val = d.get(key)
@@ -68,5 +78,14 @@ class RucLookupClient:
                 val = first.get("razon_social")
                 if isinstance(val, str) and val.strip():
                     return val.strip()
+
+        if isinstance(d, dict):
+            resultados2 = d.get("resultados")
+            if isinstance(resultados2, list) and resultados2:
+                first = resultados2[0]
+                if isinstance(first, dict):
+                    val = first.get("razon_social")
+                    if isinstance(val, str) and val.strip():
+                        return val.strip()
 
         return None
