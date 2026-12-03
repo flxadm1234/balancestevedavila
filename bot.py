@@ -1027,6 +1027,14 @@ async def main():
                         inv["client_name"] = name
                         await state.update_data(invoice=inv)
                         client_name = name
+                    else:
+                        code = info.get("_http_status") if isinstance(info, dict) else None
+                        if code == 401:
+                            await message.answer("🔐 Consulta RUC respondió 401. Revisa `RUC_LOOKUP_TOKEN` y `RUC_LOOKUP_HEADER=x-api-key` en el servidor.", parse_mode=None)
+                        elif code == 429:
+                            await message.answer("⏳ Consulta RUC respondió 429 (límite). Intenta nuevamente en 1 minuto.", parse_mode=None)
+                        elif code:
+                            await message.answer(f"⚠️ Consulta RUC falló (HTTP {code}). Escribe la razón social manualmente.", parse_mode=None)
             if client_name == "":
                 await state.set_state(InvoiceEmitFlow.waiting_client_name)
                 if inv.get("_client_name_lookup_attempted"):
@@ -1182,7 +1190,15 @@ async def main():
                         inv["client_name"] = name
                         await message.answer(f"✅ Razón social encontrada: {name}", parse_mode=None)
                     else:
-                        await message.answer("No encontré la razón social en la respuesta. Escríbela manualmente.")
+                        code = info.get("_http_status") if isinstance(info, dict) else None
+                        if code == 401:
+                            await message.answer("🔐 Consulta RUC respondió 401. Revisa `RUC_LOOKUP_TOKEN` y `RUC_LOOKUP_HEADER=x-api-key` en el servidor.", parse_mode=None)
+                        elif code == 429:
+                            await message.answer("⏳ Consulta RUC respondió 429 (límite). Intenta nuevamente en 1 minuto.", parse_mode=None)
+                        elif code:
+                            await message.answer(f"⚠️ Consulta RUC falló (HTTP {code}). Escríbela manualmente.", parse_mode=None)
+                        else:
+                            await message.answer("No encontré la razón social en la respuesta. Escríbela manualmente.")
                 else:
                     await message.answer("No pude consultar el RUC en este momento. Escríbeme la razón social manualmente.")
         await state.update_data(invoice=inv)

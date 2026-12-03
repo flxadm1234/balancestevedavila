@@ -39,13 +39,13 @@ class RucLookupClient:
         async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.get(url, headers=headers) as resp:
                 if resp.status >= 400:
-                    return None
+                    return {"_http_status": int(resp.status)}
                 try:
                     data = await resp.json(content_type=None)
                 except Exception:
-                    return None
+                    return {"_http_status": int(resp.status), "_invalid_json": True}
                 if not isinstance(data, dict):
-                    return None
+                    return {"_http_status": int(resp.status), "_invalid_payload": True}
                 return data
 
     @staticmethod
