@@ -955,7 +955,9 @@ async def main():
                 return
 
             if sunat is None:
-                await call.message.answer("Falta configurar SUNAT_API_BASE_URL / SUNAT_API_KEY / SUNAT_API_SECRET en el servidor.")
+                await call.message.answer(
+                    "Falta configurar `SUNAT_API_BASE_URL` / `SUNAT_API_KEY` / `SUNAT_API_SECRET` en el servidor."
+                )
                 return
 
             await state.set_state(InvoiceEmitFlow.waiting_info)
