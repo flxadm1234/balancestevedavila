@@ -933,33 +933,53 @@ async def main():
 
     @dispatcher.callback_query(F.data == "invoice_emit_start")
     async def cb_invoice_emit_start(call: CallbackQuery, state: FSMContext):
-        user_id = await upsert_user(db, call.from_user.id, call.from_user.first_name, call.from_user.username)
-        company_id = await get_user_active_company_id(db, user_id)
-        if company_id is None:
-            await call.message.answer("🏢 Primero selecciona tu empresa activa:", reply_markup=await kb_company_select(db, "active_company"))
-            await call.answer()
-            return
-        if company_id != sunat_company_id:
-            await call.message.answer("Esta empresa aún no tiene integración SUNAT configurada.")
-            await call.answer()
-            return
-        if sunat is None:
-            await call.message.answer("Falta configurar SUNAT_API_BASE_URL / SUNAT_API_KEY / SUNAT_API_SECRET en el servidor.")
-            await call.answer()
-            return
+        try:
+            user_id = await upsert_user(db, call.from_user.id, call.from_user.first_name, call.from_user.username)
+            company_id = await get_user_active_company_id(db, user_id)
 
-        await state.set_state(InvoiceEmitFlow.waiting_info)
-        await state.update_data(invoice={})
-        await call.message.answer(
-            "🧾 *Emitir factura SUNAT*\n"
-            "Envíame en un solo mensaje (si puedes):\n"
-            "• Servicio\n"
-            "• RUC del cliente\n"
-            "• Monto total\n\n"
-            "Ej:\n"
-            "`Servicio: asesoría legal | RUC: 10727016444 | Monto: 4000`"
-        )
-        await call.answer()
+            if company_id is None:
+                batch_id = await get_or_create_draft_batch(db, user_id)
+                info = await get_draft_batch_info(db, batch_id)
+                if info and info.get("company_id"):
+                    company_id = int(info["company_id"])
+                    await set_user_active_company_id(db, user_id, company_id)
+                else:
+                    await call.message.answer(
+                        "🏢 Primero selecciona tu empresa activa:",
+                        reply_markup=await kb_company_select(db, "active_company"),
+                    )
+                    return
+
+            if company_id != sunat_company_id:
+                await call.message.answer("Esta empresa aún no tiene integración SUNAT configurada.")
+                return
+
+            if sunat is None:
+                await call.message.answer("Falta configurar SUNAT_API_BASE_URL / SUNAT_API_KEY / SUNAT_API_SECRET en el servidor.")
+                return
+
+            await state.set_state(InvoiceEmitFlow.waiting_info)
+            await state.update_data(invoice={})
+            await call.message.answer(
+                "🧾 *Emitir SUNAT*\n"
+                "Envíame en un solo mensaje (si puedes):\n"
+                "• Servicio\n"
+                "• RUC del cliente\n"
+                "• Monto total\n\n"
+                "Ej:\n"
+                "`Servicio: asesoría legal | RUC: 10727016444 | Monto: 4000`"
+            )
+        except Exception:
+            log.exception("invoice_emit_start failed")
+            try:
+                await call.message.answer("Ocurrió un error interno al iniciar la emisión SUNAT. Reintenta en 10 segundos.")
+            except Exception:
+                pass
+        finally:
+            try:
+                await call.answer()
+            except Exception:
+                pass
 
     @dispatcher.message(InvoiceEmitFlow.waiting_info)
     async def on_invoice_waiting_info(message: Message, state: FSMContext):
