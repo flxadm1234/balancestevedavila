@@ -14,17 +14,22 @@ class RucLookupClient:
     def from_env(cls) -> Optional["RucLookupClient"]:
         base_url = (os.getenv("RUC_LOOKUP_BASE_URL") or "").strip()
         if not base_url:
-            return None
+            base_url = (os.getenv("RUC_LOOKUP_BASE_URL_FALLBACK") or "").strip() or "http://127.0.0.1:5007"
         token = (os.getenv("RUC_LOOKUP_TOKEN") or "").strip()
         header_name = (os.getenv("RUC_LOOKUP_HEADER") or "Authorization").strip()
         return cls(base_url=base_url, token=token, header_name=header_name)
 
     async def lookup(self, ruc: str) -> Optional[Dict[str, Any]]:
-        url = f"{self.base_url.rstrip('/')}/{ruc}"
+        base = self.base_url.rstrip("/")
+        if "/consulta/ruc" in base:
+            url = f"{base}/{ruc}"
+        else:
+            url = f"{base}/consulta/ruc/{ruc}"
         headers: Dict[str, str] = {"Accept": "application/json"}
         if self.token:
             headers[self.header_name] = self.token
-        async with aiohttp.ClientSession() as session:
+        timeout = aiohttp.ClientTimeout(total=30)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.get(url, headers=headers) as resp:
                 if resp.status >= 400:
                     return None
@@ -49,4 +54,3 @@ class RucLookupClient:
                 if isinstance(val, str) and val.strip():
                     return val.strip()
         return None
-
