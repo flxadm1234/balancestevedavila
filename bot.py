@@ -502,15 +502,35 @@ async def main():
         extract_model=os.getenv("OPENAI_EXTRACT_MODEL", "gpt-5-mini"),
         transcribe_model=os.getenv("OPENAI_TRANSCRIBE_MODEL", "gpt-4o-mini-transcribe"),
     )
-    sunat = SunatClient.from_env()
-    sunat_company_id = int(os.getenv("SUNAT_COMPANY_ID", "1"))
-    sunat_factura_serie = (os.getenv("SUNAT_FACTURA_SERIE", "F001") or "F001").strip()
-    sunat_sucursal_id = int(os.getenv("SUNAT_SUCURSAL_ID", "3"))
-    sunat_tip_afe_igv = (os.getenv("SUNAT_TIP_AFE_IGV", "20") or "20").strip()
-    sunat_porcentaje_igv = int(os.getenv("SUNAT_PORCENTAJE_IGV", "0"))
+    sunat_base_url = (os.getenv("SUNAT_API_BASE_URL") or "").strip()
+    sunat_enabled_ids_raw = (os.getenv("SUNAT_ENABLED_COMPANY_IDS") or "").strip()
+    if sunat_enabled_ids_raw:
+        sunat_enabled_company_ids = {int(x) for x in sunat_enabled_ids_raw.split(",") if x.strip().isdigit()}
+    else:
+        sunat_enabled_company_ids = {int(os.getenv("SUNAT_COMPANY_ID", "1"))}
     ruc_lookup = RucLookupClient.from_env()
 
     log.info("MAIN: inicialización ok, iniciando polling…")
+
+    def _sunat_settings_for_company(company_id: int):
+        if company_id not in sunat_enabled_company_ids:
+            return None
+        prefix = f"SUNAT_{company_id}_"
+        api_key = (os.getenv(prefix + "API_KEY") or os.getenv("SUNAT_API_KEY") or "").strip()
+        api_secret = (os.getenv(prefix + "API_SECRET") or os.getenv("SUNAT_API_SECRET") or "").strip()
+        if not sunat_base_url or not api_key or not api_secret:
+            return None
+        serie = (os.getenv(prefix + "FACTURA_SERIE") or os.getenv("SUNAT_FACTURA_SERIE", "F001") or "F001").strip()
+        sucursal_id = int(os.getenv(prefix + "SUCURSAL_ID") or os.getenv("SUNAT_SUCURSAL_ID", "3"))
+        tip_afe_igv = (os.getenv(prefix + "TIP_AFE_IGV") or os.getenv("SUNAT_TIP_AFE_IGV", "20") or "20").strip()
+        porcentaje_igv = int(os.getenv(prefix + "PORCENTAJE_IGV") or os.getenv("SUNAT_PORCENTAJE_IGV", "0"))
+        return {
+            "client": SunatClient(base_url=sunat_base_url, api_key=api_key, api_secret=api_secret),
+            "serie": serie,
+            "sucursal_id": sucursal_id,
+            "tip_afe_igv": tip_afe_igv,
+            "porcentaje_igv": porcentaje_igv,
+        }
 
     # -----------------------------
     # START
@@ -922,10 +942,20 @@ async def main():
         return float(m.group(1)) if m else None
 
     async def _emit_sunat_factura(message: Message, data: dict, state: FSMContext) -> None:
-        if sunat is None:
-            await message.answer("No está configurada la integración SUNAT en este servidor.")
+        try:
+            company_id = int(data.get("company_id") or 0)
+        except Exception:
+            company_id = 0
+        s = _sunat_settings_for_company(company_id) if company_id else None
+        if s is None:
+            await message.answer("No está configurada la integración SUNAT para esta empresa.")
             await state.clear()
             return
+        sunat = s["client"]
+        sunat_factura_serie = s["serie"]
+        sunat_sucursal_id = s["sucursal_id"]
+        sunat_tip_afe_igv = s["tip_afe_igv"]
+        sunat_porcentaje_igv = s["porcentaje_igv"]
 
         payload = {
             "serie": sunat_factura_serie,
@@ -1079,16 +1109,13 @@ async def main():
                 )
                 return
 
-        if company_id != sunat_company_id:
+        s = _sunat_settings_for_company(int(company_id))
+        if s is None:
             await target.answer("Esta empresa aún no tiene integración SUNAT configurada.")
             return
 
-        if sunat is None:
-            await target.answer("Falta configurar `SUNAT_API_BASE_URL` / `SUNAT_API_KEY` / `SUNAT_API_SECRET` en el servidor.")
-            return
-
         await state.set_state(InvoiceEmitFlow.waiting_info)
-        await state.update_data(invoice={})
+        await state.update_data(invoice={"company_id": int(company_id)})
         await target.answer(
             "🧾 *Emitir SUNAT*\n"
             "Envíame en un solo mensaje (si puedes):\n"
@@ -1146,6 +1173,12 @@ async def main():
         if text == "":
             await message.answer("Envíame el texto con los datos de la factura.")
             return
+        prev = await state.get_data()
+        prev_inv = prev.get("invoice") or {}
+        try:
+            prev_company_id = int(prev_inv.get("company_id") or 0)
+        except Exception:
+            prev_company_id = 0
         extracted = ai.extract_invoice_from_text(text, datetime.now(TZ))
         inv = {
             "service_description": extracted.get("service_description"),
@@ -1154,6 +1187,7 @@ async def main():
             "client_address": extracted.get("client_address"),
             "amount": extracted.get("amount"),
             "issue_date": extracted.get("issue_date"),
+            "company_id": prev_company_id,
         }
         await state.update_data(invoice=inv)
         await _invoice_next(message, state)
@@ -1262,11 +1296,9 @@ async def main():
         if company_id is None:
             await target.answer("🏢 Primero selecciona tu empresa activa:", reply_markup=await kb_company_select(db, "active_company"))
             return None
-        if company_id != sunat_company_id:
+        s = _sunat_settings_for_company(int(company_id))
+        if s is None:
             await target.answer("Esta empresa aún no tiene integración SUNAT configurada.")
-            return None
-        if sunat is None:
-            await target.answer("Falta configurar `SUNAT_API_BASE_URL` / `SUNAT_API_KEY` / `SUNAT_API_SECRET` en el servidor.")
             return None
         return company_id
 
@@ -1279,6 +1311,11 @@ async def main():
             ok = await _ensure_sunat_company_or_explain(target, telegram_user)
             if ok is None:
                 return
+            s = _sunat_settings_for_company(int(ok))
+            if s is None:
+                await target.answer("Esta empresa aún no tiene integración SUNAT configurada.")
+                return
+            sunat = s["client"]
             page = max(1, int(page))
             status = (status or "aceptado").strip()
             per_page = 10
@@ -1372,9 +1409,11 @@ async def main():
         if ok is None:
             await call.answer()
             return
-        if sunat is None:
+        s = _sunat_settings_for_company(int(ok))
+        if s is None:
             await call.answer()
             return
+        sunat = s["client"]
 
         try:
             await call.message.answer("📥 Descargando PDF…", parse_mode=None)
@@ -1431,10 +1470,20 @@ async def main():
             await message.answer("No encontré los datos de la factura a anular. Intenta desde la lista.")
             await state.clear()
             return
-        if sunat is None:
-            await message.answer("Falta configurar `SUNAT_API_BASE_URL` / `SUNAT_API_KEY` / `SUNAT_API_SECRET` en el servidor.")
+        user_id = await upsert_user(db, message.from_user.id, message.from_user.first_name, message.from_user.username)
+        company_id = await get_user_active_company_id(db, user_id)
+        if company_id is None:
+            batch_id = await get_or_create_draft_batch(db, user_id)
+            info = await get_draft_batch_info(db, batch_id)
+            if info and info.get("company_id"):
+                company_id = int(info["company_id"])
+                await set_user_active_company_id(db, user_id, company_id)
+        s = _sunat_settings_for_company(int(company_id or 0)) if company_id else None
+        if s is None:
+            await message.answer("Esta empresa aún no tiene integración SUNAT configurada.")
             await state.clear()
             return
+        sunat = s["client"]
         payload = {
             "fecha_generacion": datetime.now(TZ).date().isoformat(),
             "detalles": [
